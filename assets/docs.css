@@ -12,7 +12,7 @@
 .docs-content li { margin: 5px 0; }
 .docs-content ul, .docs-content ol { padding-left: 24px; }
 .docs-content a { overflow-wrap: anywhere; }
-.docs-content pre, .docs-code { overflow-x: auto; padding: 14px 16px; border: 1px solid var(--border); border-radius: 8px; background: #f8fafc; color: #172033; font: 12px/1.65 var(--font-mono); white-space: pre; }
+.docs-content pre, .docs-code { overflow-x: auto; padding: 14px 16px; border: 1px solid var(--border); border-radius: 8px; background: var(--code-bg); color: var(--code-ink); font: 12px/1.65 var(--font-mono); white-space: pre; }
 .docs-content pre code, .docs-code code { padding: 0; border: 0; background: transparent; font-size: inherit; }
 .docs-content table { display: block; width: 100%; overflow-x: auto; border-collapse: collapse; font-size: 13px; }
 .docs-content th, .docs-content td { padding: 9px 11px; border: 1px solid var(--border); text-align: left; vertical-align: top; }
@@ -30,7 +30,7 @@
 .api-link-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
 .api-link-list span { color: var(--text-muted); font-size: 12px; }
 .code-heading { display: flex; align-items: center; justify-content: space-between; margin-top: 14px; color: var(--text-muted); font-size: 12px; }
-.copy-code { padding: 5px 9px; border: 1px solid var(--border); border-radius: 5px; background: white; color: var(--text-secondary); cursor: pointer; font: inherit; }
+.copy-code { padding: 5px 9px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface); color: var(--text-secondary); cursor: pointer; font: inherit; }
 .copy-code:hover { border-color: var(--border-strong); color: var(--text); }
 .docs-code { margin: 7px 0 14px; }
 @media (max-width: 700px) {
@@ -39,3 +39,13 @@
   .docs-content, .docs-card { padding: 18px; }
   .endpoint-row { align-items: flex-start; }
 }
+
+/* sanketmuchhala.com look: open layout, a rule instead of boxes. */
+.docs-nav { padding: 0; }
+.docs-content, .docs-card { padding: 0; }
+.docs-content h1 { font-size: 22px; font-weight: 500; letter-spacing: -0.02em; }
+.docs-content h2 { font-size: 15px; font-weight: 500; letter-spacing: 0; }
+.docs-content h3 { font-size: 14px; font-weight: 500; }
+.agent-intro { border-top: 0; }
+.http-method { color: var(--green-text); }
+@media (max-width: 700px) { .docs-content, .docs-card { padding: 0; } }
