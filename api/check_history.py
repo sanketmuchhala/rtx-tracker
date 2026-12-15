@@ -1,4 +1,9 @@
-"""Append-only daily check history committed through GitHub's Contents API."""
+"""Daily check history committed through GitHub's Contents API.
+
+A check whose statuses and prices match the file's last row does not add a row: it
+updates that row's repeat_count, last_seen_at and last_event_id. One row is one
+unchanged state, from observation_checked_at to last_seen_at.
+"""
 import base64
 import csv
 import io
@@ -15,7 +20,30 @@ FIELDS = [
     "event_id", "event_at", "observation_checked_at", "requested_by", "check_source", "action",
     "nvidia_status", "nvidia_price_usd", "best_buy_status", "best_buy_price_usd",
     "newegg_status", "newegg_price_usd", "walmart_status", "walmart_price_usd",
+    "repeat_count", "last_seen_at", "last_event_id",
 ]
+STATE_FIELDS = [f"{r}_{f}" for r in ("nvidia", "best_buy", "newegg", "walmart") for f in ("status", "price_usd")]
+
+
+def merge_into(previous, record):
+    """Return the file's new text with this record merged in, or None if it is already recorded."""
+    rows = list(csv.DictReader(io.StringIO(previous))) if previous else []
+    seen = {row.get("event_id") for row in rows} | {row.get("last_event_id") for row in rows}
+    if record["event_id"] in seen:
+        return None
+    last = rows[-1] if rows else None
+    if last and all(str(last.get(f) or "") == str(record.get(f) or "") for f in STATE_FIELDS):
+        last["repeat_count"] = str(int(last.get("repeat_count") or 1) + 1)
+        last["last_seen_at"] = record["observation_checked_at"]
+        last["last_event_id"] = record["event_id"]
+    else:
+        rows.append({**record, "repeat_count": "1", "last_seen_at": record["observation_checked_at"],
+                     "last_event_id": record["event_id"]})
+    output = io.StringIO(newline="")
+    writer = csv.DictWriter(output, fieldnames=FIELDS, lineterminator="\n", extrasaction="ignore")
+    writer.writeheader()
+    writer.writerows(rows)
+    return output.getvalue()
 
 
 def make_record(result, *, requested_by, cached=False):
@@ -59,9 +87,6 @@ def append_record(record, token):
     date = datetime.fromisoformat(record["event_at"]).astimezone(timezone.utc).date().isoformat()
     path = f"data/check-history/{date}.csv"
     url = f"{ROOT}/{path}"
-    new_row = io.StringIO(newline="")
-    csv.DictWriter(new_row, fieldnames=FIELDS, lineterminator="\n").writerow(record)
-
     for attempt in range(5):
         sha = None
         try:
@@ -73,16 +98,9 @@ def append_record(record, token):
                 raise
             previous = ""
 
-        if record["event_id"] in previous:
+        content = merge_into(previous, record)
+        if content is None:
             return {"path": path, "commit": None, "duplicate": True}
-        if not previous:
-            output = io.StringIO(newline="")
-            writer = csv.DictWriter(output, fieldnames=FIELDS, lineterminator="\n")
-            writer.writeheader()
-            writer.writerow(record)
-            content = output.getvalue()
-        else:
-            content = previous.rstrip("\n") + "\n" + new_row.getvalue()
         payload = {
             "message": f"data: record retailer check {record['event_at']}",
             "content": base64.b64encode(content.encode("utf-8")).decode("ascii"),
