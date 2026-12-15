@@ -961,6 +961,9 @@ code {
 .retailer-badge.in_stock { background: var(--green); color: white; }
 .retailer-badge.sold_out { background: var(--red); color: white; }
 .retailer-badge.unknown { background: var(--amber-bg); color: var(--amber-text); }
+.retailer-badge.blocked { background: var(--amber-bg); color: var(--amber-text); }
+.retailer-badge.delisted { background: var(--skeleton); color: var(--text); }
+.status-delisted { color: var(--text-muted, inherit); }
 
 @media (max-width: 680px) {
   .retailer-details { padding: 0 14px; }

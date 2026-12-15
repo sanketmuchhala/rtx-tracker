@@ -369,6 +369,12 @@
     if (status === "in_stock") {
       statusEl.textContent = "In Stock";
       statusEl.className = "component-status status-instock";
+    } else if (status === "blocked") {
+      statusEl.textContent = "Blocked";
+      statusEl.className = "component-status status-unknown";
+    } else if (status === "delisted") {
+      statusEl.textContent = "Delisted";
+      statusEl.className = "component-status status-delisted";
     } else if (status === "unknown") {
       statusEl.textContent = "Unknown";
       statusEl.className = "component-status status-unknown";
@@ -389,7 +395,7 @@
     if (detailList) {
       detailList.innerHTML = retailers.map(({key, id, name}) => {
         const detail = data.details?.[key];
-        const observation = detail?.status_label || (data[key] === "unknown" ? "No recent retailer response" : "Status reported");
+        const observation = detail?.status_label || ({unknown: "No readable retailer answer", blocked: "Retailer refused the automated check", delisted: "Retailer no longer lists this item"}[data[key]] || "Status reported");
         const checked = detail?.checked_at ? formatTimestamp(detail.checked_at).exact : "Check time unavailable";
         const price = data[`price_${key}_usd`] == null ? "Target price shown on product page" : formatUSD(data[`price_${key}_usd`]);
         const links = {best_buy: "https://www.bestbuy.com/product/nvidia-geforce-rtx-5090-founders-edition-32gb-gddr7-pci-express-5-0-graphics-card-dark-gun-metal/6614151", nvidia: "https://marketplace.nvidia.com/en-us/consumer/graphics-cards/geforce-rtx-5090-founders-edition/", newegg: "https://www.newegg.com/nvidia-founder-edition-900-1g144-2530-000-geforce-rtx-5090-32gb-graphics-card-double-fans/p/1FT-0004-008V4", walmart: "https://www.walmart.com/ip/15176552726"};
@@ -413,7 +419,7 @@
     const titleEl = document.getElementById("banner-title");
     const subEl = document.getElementById("banner-sub");
     const available = retailers.filter(({key}) => data[key] === "in_stock");
-    const anyUnknown = retailers.some(({key}) => data[key] === "unknown");
+    const anyUnknown = retailers.some(({key}) => ["unknown", "blocked"].includes(data[key]));
 
     if (banner) {
       banner.classList.remove("is-loading", "is-checking");
@@ -781,7 +787,7 @@
     for (const {key, sku, prices, name, checkSeller} of retailers) {
       const item = raw[key];
       if (!fresh(timestamp)) continue;
-      if ((item?.status ?? item) === "sold_out") result[key] = "sold_out";
+      if (["sold_out", "blocked", "delisted"].includes(item?.status ?? item)) result[key] = item?.status ?? item;
       if (item?.detail || item?.scheduled_check) {
         const observation = item.scheduled_check || {checked_at: timestamp, detail: item.detail, status: item.status};
         result.details ||= {};
