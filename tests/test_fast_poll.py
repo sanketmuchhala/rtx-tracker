@@ -56,6 +56,32 @@ class FastPollTests(unittest.TestCase):
             returned, calls = self.run_poll("sold_out", "in_stock")
         self.assertEqual((returned, calls), (None, 0))
 
+    def test_string_false_never_reads_in_stock(self):
+        import json
+        from api import stock
+        body = json.dumps(dict(sku=6614151, salePrice=1999.99, onlineAvailability="false", orderable="Available"))
+        self.assertEqual(stock.best_buy_api_status(body), ("unknown", None))
+
+    def test_rate_limit_pauses_the_poll(self):
+        app._fast_poll.update(paused_until=0.0)
+        self.addCleanup(app._fast_poll.update, paused_until=0.0)
+        returned, calls = self.run_poll("sold_out", "rate_limited")
+        self.assertEqual((returned["status"], calls), ("rate_limited", 1))
+        returned, calls = self.run_poll("sold_out", "in_stock")
+        self.assertEqual((returned, calls), (None, 0))
+        self.assertEqual((len(self.writes), len(self.commits)), (0, 0))
+
+    def test_first_sold_out_poll_is_logged_once(self):
+        app._fast_poll.update(confirmed_for=None)
+        before = len(app._ops_events)
+        self.run_poll("sold_out", "sold_out")
+        app._fast_poll["paused_until"] = 0.0
+        item = {**snapshot("x")["best_buy"], "status": "sold_out"}
+        with patch.object(app, "check_retailer", return_value=item):
+            app.fast_poll_best_buy()
+        notes = [e for e in list(app._ops_events)[:len(app._ops_events) - before] if e["action"] == "fast_poll_ok"]
+        self.assertEqual(len(notes), 1)
+
     def test_jitter_stays_in_range(self):
         delays = [app._next_delay() for _ in range(500)]
         self.assertTrue(all(255 <= d <= 345 for d in delays))

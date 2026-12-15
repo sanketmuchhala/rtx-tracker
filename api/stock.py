@@ -31,7 +31,8 @@ MSRP = {"nvidia": (1999.00,), "best_buy": (1999.99,), "newegg": (1999.00, 1999.9
 DIRECT_SELLERS = {"newegg": {"newegg", "newegg.com"}, "walmart": {"walmart", "walmart.com"}}
 MAX_AGE_SECONDS = 120
 # Statuses: in_stock, sold_out, delisted (the store says the item is gone),
-# blocked (the store refused or never answered), unknown (an answer we could not read).
+# blocked (the store refused or never answered), rate_limited (HTTP 429: our request
+# rate is the problem), unknown (an answer we could not read).
 BLOCK_MARKERS = ("px-captcha", "Robot or human?", "Access Denied", "Pardon Our Interruption")
 
 
@@ -70,13 +71,17 @@ def at_msrp(key, value):
 
 def nvidia_status(body):
     data = json.loads(body)
-    if not isinstance(data, dict) or data.get("success") is not True:
+    # No baseline exists for a healthy answer, so only the documented envelope can
+    # say "delisted". A bare list or a missing wrapper looks like a soft block.
+    if not isinstance(data, dict) or not isinstance(data.get("listMap"), list):
+        raise Blocked("NVIDIA's feed answered without its expected envelope")
+    if data.get("success") is not True:
         return "unknown"
     matches = [row for row in data.get("listMap", []) if isinstance(row, dict)
                and row.get("fe_sku") in ("NVGFT590", "NVGFT590_US")
                and str(row.get("locale")).lower() in ("us", "en-us")]
-    if not data.get("listMap"):
-        # The feed answered successfully with no rows at all for the FE SKU.
+    if data["listMap"] == []:
+        # A well-formed, successful answer with zero rows for the FE SKU.
         raise Delisted("NVIDIA's inventory feed lists no Founders Edition 5090")
     if len(matches) != 1:
         return "unknown"
@@ -105,8 +110,10 @@ def best_buy_api_status(body):
     data = json.loads(body)
     if not isinstance(data, dict) or str(data.get("sku")) != SKUS["best_buy"]:
         return "unknown", None
+    # Strict types: a string such as "false" must never read as available.
     online = data.get("onlineAvailability")
-    orderable = str(data.get("orderable", "")).lower()
+    orderable = data.get("orderable")
+    orderable = orderable.lower() if isinstance(orderable, str) else None
     try:
         price = float(data["salePrice"]) if data.get("salePrice") is not None else None
     except (TypeError, ValueError):
@@ -317,7 +324,10 @@ def check_retailer(key):
             result.update(status="delisted", detail=f"Retailer says the item does not exist (HTTP {exc.code})")
         elif key == "best_buy" and best_buy_api_key() and exc.code in (401, 403):
             result["detail"] = f"Best Buy API refused the request (HTTP {exc.code}): check the key or daily quota"
-        elif exc.code in (403, 429, 503):
+        elif exc.code == 429:
+            result.update(status="rate_limited",
+                          detail="HTTP 429: we are checking too often; slow down (not a store refusal)")
+        elif exc.code in (403, 503):
             result.update(status="blocked", detail=f"Retailer refused the request (HTTP {exc.code})")
         else:
             result["detail"] = f"Retailer returned HTTP {exc.code}"

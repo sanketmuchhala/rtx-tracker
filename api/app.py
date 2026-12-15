@@ -161,6 +161,8 @@ CHECK_JITTER_SECONDS = 45
 # Best Buy's API is the one store that answers, and its data can lag a few minutes,
 # so while it reads sold out it is also checked every 30-60 seconds on its own.
 FAST_POLL_SECONDS = (30, 60)
+FAST_POLL_BACKOFF_SECONDS = 600  # pause after a 429 from Best Buy
+_fast_poll = {"paused_until": 0.0, "confirmed_for": None}
 CHECK_CACHE_SECONDS = 285
 MIN_FORCE_GAP_SECONDS = 240
 _last_force_at = 0.0
@@ -270,11 +272,21 @@ def fast_poll_best_buy(source="best-buy-fast-poll"):
         last = _check_cache["result"]
         if not last or last.get("best_buy", {}).get("status") != "sold_out":
             return None
+    if time.monotonic() < _fast_poll["paused_until"]:
+        return None
     item = check_retailer("best_buy")
+    if item["status"] == "rate_limited":
+        _fast_poll["paused_until"] = time.monotonic() + FAST_POLL_BACKOFF_SECONDS
+        _ops_note("fast_poll_rate_limited", f"Best Buy answered 429; pausing {FAST_POLL_BACKOFF_SECONDS}s")
+        return item
     with _check_lock:
         last = _check_cache["result"]
         if not last or last.get("best_buy", {}).get("status") != "sold_out":
             return None  # a full check ran meanwhile; it is newer
+        if item["status"] == "sold_out" and _fast_poll["confirmed_for"] != last.get("checked_at"):
+            # Evidence the poll runs: one note per sold-out state, not one per poll.
+            _fast_poll["confirmed_for"] = last.get("checked_at")
+            _ops_note("fast_poll_ok", "Best Buy fast poll running; still sold out")
         if item["status"] in ("sold_out", "blocked", "unknown"):
             return item  # nothing new worth recording between full checks
         result = {**last, "checked_at": dt.datetime.now(dt.timezone.utc).isoformat(), "best_buy": item}
@@ -283,6 +295,12 @@ def fast_poll_best_buy(source="best-buy-fast-poll"):
         _record_activity(source, True, result)
     _commit_dataset_row(make_record({**result, "check_source": source}, requested_by=source))
     return item
+
+
+def _ops_note(action, detail):
+    with _ops_lock:
+        _ops_events.appendleft({"at": dt.datetime.now(dt.timezone.utc).isoformat(),
+                                "source": "best-buy-fast-poll", "action": action, "detail": detail})
 
 
 def _best_buy_fast_poller():

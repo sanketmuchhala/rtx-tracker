@@ -369,6 +369,9 @@
     if (status === "in_stock") {
       statusEl.textContent = "In Stock";
       statusEl.className = "component-status status-instock";
+    } else if (status === "rate_limited") {
+      statusEl.textContent = "Rate limited";
+      statusEl.className = "component-status status-unknown";
     } else if (status === "blocked") {
       statusEl.textContent = "Blocked";
       statusEl.className = "component-status status-unknown";
@@ -395,7 +398,7 @@
     if (detailList) {
       detailList.innerHTML = retailers.map(({key, id, name}) => {
         const detail = data.details?.[key];
-        const observation = detail?.status_label || ({unknown: "No readable retailer answer", blocked: "Retailer refused the automated check", delisted: "Retailer no longer lists this item"}[data[key]] || "Status reported");
+        const observation = detail?.status_label || ({unknown: "No readable retailer answer", blocked: "Retailer refused the automated check", rate_limited: "Checking too often; slowing down", delisted: "Retailer no longer lists this item"}[data[key]] || "Status reported");
         const checked = detail?.checked_at ? formatTimestamp(detail.checked_at).exact : "Check time unavailable";
         const price = data[`price_${key}_usd`] == null ? "Target price shown on product page" : formatUSD(data[`price_${key}_usd`]);
         const links = {best_buy: "https://www.bestbuy.com/product/nvidia-geforce-rtx-5090-founders-edition-32gb-gddr7-pci-express-5-0-graphics-card-dark-gun-metal/6614151", nvidia: "https://marketplace.nvidia.com/en-us/consumer/graphics-cards/geforce-rtx-5090-founders-edition/", newegg: "https://www.newegg.com/nvidia-founder-edition-900-1g144-2530-000-geforce-rtx-5090-32gb-graphics-card-double-fans/p/1FT-0004-008V4", walmart: "https://www.walmart.com/ip/15176552726"};
@@ -419,7 +422,7 @@
     const titleEl = document.getElementById("banner-title");
     const subEl = document.getElementById("banner-sub");
     const available = retailers.filter(({key}) => data[key] === "in_stock");
-    const anyUnknown = retailers.some(({key}) => ["unknown", "blocked"].includes(data[key]));
+    const anyUnknown = retailers.some(({key}) => ["unknown", "blocked", "rate_limited"].includes(data[key]));
 
     if (banner) {
       banner.classList.remove("is-loading", "is-checking");
@@ -427,9 +430,11 @@
       banner.classList.remove("state-instock", "state-soldout", "state-unknown");
       if (available.length) {
         banner.classList.add("state-instock");
-        const where = available.map(({key, name}) =>
-          `${name} (${formatUSD(data[`price_${key}_usd`])})`).join(" & ");
-        titleEl.textContent = `In Stock at MSRP — ${where}`;
+        const where = available.map(({key, name, prices}) => {
+          const price = data[`price_${key}_usd`];
+          return `${name} (${formatUSD(price)}${prices.includes(price) ? "" : ", above MSRP"})`;
+        }).join(" & ");
+        titleEl.textContent = `In Stock — ${where}`;
         subEl.textContent = "The retailer confirmed its direct offer twice. Prices are before applicable sales tax.";
         document.title = "In Stock — RTX 5090 FE Status";
       } else if (anyUnknown) {
@@ -781,13 +786,20 @@
     return age >= 0 && age < MAX_AGE_MS;
   }
 
+  // Mirrors price_accepted in api/stock.py: Best Buy's API decides stock on its
+  // orderable status and reports the real price; the page checks still need MSRP.
+  function priceAccepted(key, prices, price) {
+    if (key === "best_buy") return typeof price === "number" && price > 0;
+    return prices.includes(price);
+  }
+
   function normalizeStatusPayload(raw, live) {
     const timestamp = live ? raw.checked_at : raw.last_checked;
     const result = {...EMPTY_CHECK, last_checked: timestamp || null};
     for (const {key, sku, prices, name, checkSeller} of retailers) {
       const item = raw[key];
       if (!fresh(timestamp)) continue;
-      if (["sold_out", "blocked", "delisted"].includes(item?.status ?? item)) result[key] = item?.status ?? item;
+      if (["sold_out", "blocked", "rate_limited", "delisted"].includes(item?.status ?? item)) result[key] = item?.status ?? item;
       if (item?.detail || item?.scheduled_check) {
         const observation = item.scheduled_check || {checked_at: timestamp, detail: item.detail, status: item.status};
         result.details ||= {};
@@ -795,7 +807,7 @@
           status_label: observation.detail || observation.status};
       }
       if (live && item?.status === "in_stock" && item.verified === true &&
-          item.sku === sku && item.currency === "USD" && prices.includes(item.price_usd) &&
+          item.sku === sku && item.currency === "USD" && priceAccepted(key, prices, item.price_usd) &&
           (!checkSeller || item.seller === name)) {
         result[key] = "in_stock";
         result[`price_${key}_usd`] = item.price_usd;
