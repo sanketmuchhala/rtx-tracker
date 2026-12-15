@@ -2,6 +2,7 @@ import json
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from api import stock
 
@@ -119,24 +120,86 @@ class BestBuyApiTests(unittest.TestCase):
         row.update(changes)
         return json.dumps(row)
 
-    def test_in_stock_only_when_online_orderable_and_at_msrp(self):
-        self.assertEqual(stock.best_buy_api_status(self.answer()), "in_stock")
-        for changes in [dict(salePrice=2199.99), dict(sku=6614152), dict(orderable="ComingSoon"),
-                        dict(onlineAvailability=None)]:
+    def test_in_stock_when_orderable_online_whatever_the_price(self):
+        self.assertEqual(stock.best_buy_api_status(self.answer()), ("in_stock", 1999.99))
+        self.assertEqual(stock.best_buy_api_status(self.answer(salePrice=2199.99)), ("in_stock", 2199.99))
+        self.assertEqual(stock.best_buy_api_status(self.answer(orderable="PreOrder")), ("in_stock", 1999.99))
+
+    def test_unclear_answers_stay_unknown(self):
+        for changes in [dict(sku=6614152), dict(orderable="ComingSoon"), dict(onlineAvailability=None)]:
             with self.subTest(changes=changes):
-                self.assertEqual(stock.best_buy_api_status(self.answer(**changes)), "unknown")
+                self.assertEqual(stock.best_buy_api_status(self.answer(**changes)), ("unknown", None))
 
     def test_sold_out(self):
-        self.assertEqual(stock.best_buy_api_status(self.answer(onlineAvailability=False)), "sold_out")
-        self.assertEqual(stock.best_buy_api_status(self.answer(orderable="SoldOut")), "sold_out")
+        self.assertEqual(stock.best_buy_api_status(self.answer(onlineAvailability=False)), ("sold_out", None))
+        self.assertEqual(stock.best_buy_api_status(self.answer(orderable="SoldOut")), ("sold_out", None))
 
-    def test_key_switches_to_the_api(self):
+    def test_key_switches_to_the_api_and_records_the_price(self):
         seen = []
 
         def fake_fetch(url):
             seen.append(url)
-            return self.answer(onlineAvailability=False)
+            return self.answer(salePrice=2099.99)
 
         with patch.dict("os.environ", {"BESTBUY_API_KEY": "k"}), patch.object(stock, "fetch", fake_fetch):
-            self.assertEqual(stock.check_retailer("best_buy")["status"], "sold_out")
+            result = stock.check_retailer("best_buy")
+        self.assertEqual((result["status"], result["price_usd"], result["at_msrp"]), ("in_stock", 2099.99, False))
         self.assertTrue(seen[0].startswith("https://api.bestbuy.com/v1/products/6614151.json"))
+
+    def test_rejected_key_is_not_reported_as_blocked(self):
+        error = HTTPError(stock.BEST_BUY_API_URL, 403, "Forbidden", {}, None)
+        with patch.dict("os.environ", {"BESTBUY_API_KEY": "k"}), patch.object(stock, "fetch", side_effect=error):
+            result = stock.check_retailer("best_buy")
+        self.assertEqual(result["status"], "unknown")
+        self.assertIn("key or daily quota", result["detail"])
+
+
+class StatusStateTests(unittest.TestCase):
+    def check(self, key, **fetch):
+        with patch.dict("os.environ", {"BESTBUY_API_KEY": ""}), patch.object(stock, "fetch", **fetch):
+            return stock.check_retailer(key)
+
+    def test_refusals_are_blocked(self):
+        for code in (403, 429, 503):
+            with self.subTest(code=code):
+                error = HTTPError(stock.NEWEGG_URL, code, "x", {}, None)
+                self.assertEqual(self.check("newegg", side_effect=error)["status"], "blocked")
+        self.assertEqual(self.check("nvidia", side_effect=TimeoutError())["status"], "blocked")
+        self.assertEqual(self.check("walmart", side_effect=stock.Blocked("challenge"))["status"], "blocked")
+
+    def test_challenge_page_raises_blocked(self):
+        class Response:
+            status, url, headers = 200, stock.NEWEGG_URL, {}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self):
+                return b"<html><div id='px-captcha'></div></html>"
+
+        with patch("urllib.request.urlopen", return_value=Response()):
+            with self.assertRaises(stock.Blocked):
+                stock.fetch(stock.NEWEGG_URL)
+
+    def test_missing_items_are_delisted_not_sold_out(self):
+        for code in (404, 410):
+            with self.subTest(code=code):
+                error = HTTPError(stock.WALMART_URL, code, "x", {}, None)
+                self.assertEqual(self.check("walmart", side_effect=error)["status"], "delisted")
+        empty_feed = json.dumps({"success": True, "listMap": []})
+        self.assertEqual(self.check("nvidia", return_value=empty_feed)["status"], "delisted")
+
+    def test_verified_snapshot_accepts_best_buy_api_price(self):
+        now = datetime.now(timezone.utc).isoformat()
+        item = dict(verified=True, status="in_stock", sku="6614151", currency="USD", price_usd=2099.99,
+                    evidence_url=stock.URLS["best_buy"])
+        snapshot = {"last_checked": now, "best_buy": "in_stock", "price_best_buy_usd": 2099.99,
+                    "evidence": {"best_buy": item}}
+        self.assertTrue(stock.verified_snapshot(snapshot, "best_buy"))
+        nvidia = dict(item, sku="NVGFT590", evidence_url=stock.INVENTORY_URL)
+        snapshot = {"last_checked": now, "nvidia": "in_stock", "price_nvidia_usd": 2099.99,
+                    "evidence": {"nvidia": nvidia}}
+        self.assertFalse(stock.verified_snapshot(snapshot, "nvidia"))

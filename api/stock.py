@@ -30,6 +30,17 @@ SKUS = {"nvidia": "NVGFT590", "best_buy": "6614151", "newegg": "1FT-0004-008V4",
 MSRP = {"nvidia": (1999.00,), "best_buy": (1999.99,), "newegg": (1999.00, 1999.99), "walmart": (1999.00, 1999.99)}
 DIRECT_SELLERS = {"newegg": {"newegg", "newegg.com"}, "walmart": {"walmart", "walmart.com"}}
 MAX_AGE_SECONDS = 120
+# Statuses: in_stock, sold_out, delisted (the store says the item is gone),
+# blocked (the store refused or never answered), unknown (an answer we could not read).
+BLOCK_MARKERS = ("px-captcha", "Robot or human?", "Access Denied", "Pardon Our Interruption")
+
+
+class Blocked(Exception):
+    """The store answered with a bot challenge instead of the product."""
+
+
+class Delisted(Exception):
+    """The store answered, and the tracked item is not in its catalogue."""
 
 
 def fetch(url):
@@ -44,7 +55,10 @@ def fetch(url):
                     and target.path.rstrip("/").split("/")[-1] != urlsplit(url).path.split("/")[-1])
                 or int(response.headers.get("Age", 0)) >= MAX_AGE_SECONDS):
             raise ValueError("unexpected or stale retailer response")
-        return response.read().decode("utf-8")
+        body = response.read().decode("utf-8")
+    if any(marker in body for marker in BLOCK_MARKERS):
+        raise Blocked("bot challenge page")
+    return body
 
 
 def at_msrp(key, value):
@@ -61,6 +75,9 @@ def nvidia_status(body):
     matches = [row for row in data.get("listMap", []) if isinstance(row, dict)
                and row.get("fe_sku") in ("NVGFT590", "NVGFT590_US")
                and str(row.get("locale")).lower() in ("us", "en-us")]
+    if not data.get("listMap"):
+        # The feed answered successfully with no rows at all for the FE SKU.
+        raise Delisted("NVIDIA's inventory feed lists no Founders Edition 5090")
     if len(matches) != 1:
         return "unknown"
     row = matches[0]
@@ -80,17 +97,25 @@ def nvidia_status(body):
 
 
 def best_buy_api_status(body):
-    """Read Best Buy's API answer for the FE SKU: online, orderable and at MSRP."""
+    """Read Best Buy's API answer for the FE SKU. Returns (status, price).
+
+    In stock means orderable online now (Available or PreOrder). The price is
+    recorded as Best Buy reports it, never used to decide availability.
+    """
     data = json.loads(body)
     if not isinstance(data, dict) or str(data.get("sku")) != SKUS["best_buy"]:
-        return "unknown"
+        return "unknown", None
     online = data.get("onlineAvailability")
     orderable = str(data.get("orderable", "")).lower()
-    if online is True and orderable == "available" and at_msrp("best_buy", data.get("salePrice")):
-        return "in_stock"
+    try:
+        price = float(data["salePrice"]) if data.get("salePrice") is not None else None
+    except (TypeError, ValueError):
+        price = None
+    if online is True and orderable in ("available", "preorder"):
+        return "in_stock", price
     if online is False or orderable in ("soldout", "notavailable"):
-        return "sold_out"
-    return "unknown"
+        return "sold_out", None
+    return "unknown", None
 
 
 class ProductMarkup(HTMLParser):
@@ -251,15 +276,17 @@ def direct_store_offer(key, body):
     return observations.pop() if len(observations) == 1 else ("unknown", None)
 
 
+def best_buy_api_key():
+    return os.environ.get("BESTBUY_API_KEY", "").strip()
+
+
 def read_offer(key):
     if key == "nvidia":
         status = nvidia_status(fetch(INVENTORY_URL))
     elif key == "best_buy":
-        api_key = os.environ.get("BESTBUY_API_KEY", "").strip()
-        if api_key:
-            status = best_buy_api_status(fetch(BEST_BUY_API_URL.format(key=api_key)))
-        else:
-            status = best_buy_status(fetch(BEST_BUY_URL))
+        if best_buy_api_key():
+            return best_buy_api_status(fetch(BEST_BUY_API_URL.format(key=best_buy_api_key())))
+        status = best_buy_status(fetch(BEST_BUY_URL))
     else:
         return direct_store_offer(key, fetch(URLS[key]))
     return status, MSRP[key][0] if status == "in_stock" else None
@@ -274,15 +301,28 @@ def check_retailer(key):
             if read_offer(key) != (status, price):
                 result["detail"] = "Retailer did not confirm the offer on recheck"
                 return result
-            result.update(verified=True, price_usd=price, currency="USD", seller=NAMES[key],
-                          evidence_url=INVENTORY_URL if key == "nvidia" else URLS[key], detail="First-party offer at US MSRP confirmed twice")
+            at_msrp_price = price is not None and at_msrp(key, price)
+            result.update(verified=True, price_usd=price, currency="USD", seller=NAMES[key], at_msrp=at_msrp_price,
+                          evidence_url=INVENTORY_URL if key == "nvidia" else URLS[key],
+                          detail="First-party offer confirmed twice" + (" at US MSRP" if at_msrp_price else ""))
         elif status == "sold_out":
             result["detail"] = "Retailer reports this SKU is out of stock"
         result["status"] = status
+    except Delisted as exc:
+        result.update(status="delisted", detail=f"Item not listed: {exc}")
+    except Blocked:
+        result.update(status="blocked", detail="Retailer answered with a bot challenge instead of the product")
     except HTTPError as exc:
-        result["detail"] = f"Retailer returned HTTP {exc.code}"
+        if exc.code in (404, 410):
+            result.update(status="delisted", detail=f"Retailer says the item does not exist (HTTP {exc.code})")
+        elif key == "best_buy" and best_buy_api_key() and exc.code in (401, 403):
+            result["detail"] = f"Best Buy API refused the request (HTTP {exc.code}): check the key or daily quota"
+        elif exc.code in (403, 429, 503):
+            result.update(status="blocked", detail=f"Retailer refused the request (HTTP {exc.code})")
+        else:
+            result["detail"] = f"Retailer returned HTTP {exc.code}"
     except TimeoutError:
-        result["detail"] = "Retailer timed out before returning an inventory response"
+        result.update(status="blocked", detail="Retailer never answered (timed out)")
     except (OSError, HTTPException, ValueError, TypeError, RecursionError) as exc:
         result["detail"] = f"Retailer check unavailable ({type(exc).__name__})"
     return result
@@ -293,6 +333,13 @@ def check_all():
     with ThreadPoolExecutor(max_workers=len(URLS)) as pool:
         offers = dict(zip(URLS, pool.map(check_retailer, URLS)))
     return {"checked_at": checked_at, **offers}
+
+
+def price_accepted(key, price):
+    """Best Buy's API price is recorded as reported; the page checks still require MSRP."""
+    if key == "best_buy" and isinstance(price, (int, float)) and price > 0:
+        return True
+    return price in MSRP[key]
 
 
 def verified_snapshot(snapshot, key):
@@ -306,6 +353,7 @@ def verified_snapshot(snapshot, key):
     return (0 <= age < MAX_AGE_SECONDS and snapshot.get(key) == "in_stock"
             and isinstance(item, dict) and item.get("verified") is True and item.get("status") == "in_stock"
             and item.get("sku") == SKUS[key] and item.get("currency") == "USD"
-            and item.get("price_usd") == snapshot.get(f"price_{key}_usd") in MSRP[key]
+            and item.get("price_usd") == snapshot.get(f"price_{key}_usd")
+            and price_accepted(key, item.get("price_usd"))
             and (key not in DIRECT_SELLERS or item.get("seller") == NAMES[key])
             and item.get("evidence_url") == (INVENTORY_URL if key == "nvidia" else URLS[key]))

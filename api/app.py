@@ -22,6 +22,7 @@ import datetime as dt
 import json
 import math
 import os
+import random
 import threading
 import time
 from collections import Counter, deque
@@ -31,7 +32,8 @@ from pathlib import Path
 from threading import Lock
 
 from api.check_history import append_record, make_record
-from api.stock import MAX_AGE_SECONDS, NAMES, URLS, check_all, verified_snapshot
+from api.stock import (MAX_AGE_SECONDS, NAMES, URLS, best_buy_api_key, check_all, check_retailer,
+                       verified_snapshot)
 
 from fastapi import FastAPI, Query
 from fastapi.responses import JSONResponse
@@ -155,6 +157,10 @@ def daily(limit: int = Query(30, ge=1, le=677)):
 _check_cache = {"at": 0.0, "result": None, "source": None}
 _check_lock = Lock()
 CHECK_INTERVAL_SECONDS = 300
+CHECK_JITTER_SECONDS = 45
+# Best Buy's API is the one store that answers, and its data can lag a few minutes,
+# so while it reads sold out it is also checked every 30-60 seconds on its own.
+FAST_POLL_SECONDS = (30, 60)
 CHECK_CACHE_SECONDS = 285
 MIN_FORCE_GAP_SECONDS = 240
 _last_force_at = 0.0
@@ -248,9 +254,52 @@ def _commit_dataset_row(record):
         return {"error": str(exc)[:240]}
 
 
+def _next_delay():
+    return CHECK_INTERVAL_SECONDS + random.uniform(-CHECK_JITTER_SECONDS, CHECK_JITTER_SECONDS)
+
+
+def fast_poll_best_buy(source="best-buy-fast-poll"):
+    """One Best Buy API check between full checks. Returns the new item, or None when skipped.
+
+    Runs only with an API key and while the last result says sold out. A changed status
+    updates the snapshot and records one dataset row; an unchanged one records nothing.
+    """
+    if not best_buy_api_key():
+        return None
+    with _check_lock:
+        last = _check_cache["result"]
+        if not last or last.get("best_buy", {}).get("status") != "sold_out":
+            return None
+    item = check_retailer("best_buy")
+    with _check_lock:
+        last = _check_cache["result"]
+        if not last or last.get("best_buy", {}).get("status") != "sold_out":
+            return None  # a full check ran meanwhile; it is newer
+        if item["status"] in ("sold_out", "blocked", "unknown"):
+            return item  # nothing new worth recording between full checks
+        result = {**last, "checked_at": dt.datetime.now(dt.timezone.utc).isoformat(), "best_buy": item}
+        _check_cache.update(at=time.monotonic(), result=result, source=source)
+        _write_snapshot(result, source)
+        _record_activity(source, True, result)
+    _commit_dataset_row(make_record({**result, "check_source": source}, requested_by=source))
+    return item
+
+
+def _best_buy_fast_poller():
+    while True:
+        time.sleep(random.uniform(*FAST_POLL_SECONDS))
+        try:
+            fast_poll_best_buy()
+        except Exception as exc:  # never let one failed poll stop the loop
+            with _ops_lock:
+                _ops_events.appendleft({"at": dt.datetime.now(dt.timezone.utc).isoformat(),
+                                        "source": "best-buy-fast-poll", "action": "check_error",
+                                        "detail": str(exc)[:240]})
+
+
 def _railway_scheduler():
-    # Check once at process start, then every five minutes. GitHub calls the
-    # same coordinated endpoint, so an overlapping run reuses this result.
+    # Check once at process start, then every five minutes give or take 45 seconds.
+    # GitHub calls the same coordinated endpoint, so an overlapping run reuses this result.
     next_run = time.monotonic()
     while True:
         try:
@@ -261,13 +310,14 @@ def _railway_scheduler():
                 _ops_events.appendleft({"at": dt.datetime.now(dt.timezone.utc).isoformat(),
                                         "source": "railway-scheduler", "action": "check_error",
                                         "detail": str(exc)[:240]})
-        next_run += CHECK_INTERVAL_SECONDS
+        next_run += _next_delay()
         time.sleep(max(1, next_run - time.monotonic()))
 
 
 @app.on_event("startup")
 def start_railway_scheduler():
     threading.Thread(target=_railway_scheduler, name="retailer-check-scheduler", daemon=True).start()
+    threading.Thread(target=_best_buy_fast_poller, name="best-buy-fast-poll", daemon=True).start()
 
 
 @app.get("/api/check")
@@ -283,6 +333,8 @@ def ops_status():
     """Runtime monitoring counters; counts are explicitly scoped to this process lifetime."""
     with _ops_lock:
         return {"started_at": _started_at, "check_interval_seconds": CHECK_INTERVAL_SECONDS,
+                "check_jitter_seconds": CHECK_JITTER_SECONDS,
+                "best_buy_fast_poll": {"enabled": bool(best_buy_api_key()), "seconds": list(FAST_POLL_SECONDS)},
                 "checked_at": _check_cache["result"].get("checked_at") if _check_cache["result"] else None,
                 "checks_by_source": dict(_ops_checks), "requests_by_source": dict(_ops_requests),
                 "reused_by_source": dict(_ops_reused),
