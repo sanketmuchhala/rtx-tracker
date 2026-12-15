@@ -31,7 +31,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Lock
 
-from api.check_history import append_record, make_record
+from api.check_history import HEARTBEAT_SECONDS, append_record, make_record
 from api.stock import (MAX_AGE_SECONDS, NAMES, URLS, best_buy_api_key, check_all, check_retailer,
                        verified_snapshot)
 
@@ -175,6 +175,9 @@ _ops_reused = Counter()
 _ops_dataset_commits = 0
 _ops_dataset_commit_errors = 0
 _ops_dataset_last_commit = None
+_ops_dataset_unchanged = 0
+_dataset_pending = 0  # identical checks not yet committed; folded into the next write
+_dataset_pending_last_seen = None
 
 
 def _write_snapshot(result, source):
@@ -235,11 +238,18 @@ def coordinated_check(source="website", force=False):
 
 
 def _commit_dataset_row(record):
-    global _ops_dataset_commits, _ops_dataset_commit_errors, _ops_dataset_last_commit
+    global _ops_dataset_commits, _ops_dataset_commit_errors, _ops_dataset_last_commit, _ops_dataset_unchanged
+    global _dataset_pending, _dataset_pending_last_seen
     try:
-        saved = append_record(record, os.environ.get("TRACKER_GITHUB_TOKEN"))
+        saved = append_record(record, os.environ.get("TRACKER_GITHUB_TOKEN"),
+                              skipped=_dataset_pending, skipped_last_seen=_dataset_pending_last_seen)
         with _ops_lock:
-            if not saved.get("duplicate"):
+            if saved.get("unchanged"):
+                _ops_dataset_unchanged += 1
+                _dataset_pending += 1
+                _dataset_pending_last_seen = record["observation_checked_at"]
+            elif not saved.get("duplicate"):
+                _dataset_pending, _dataset_pending_last_seen = 0, None
                 _ops_dataset_commits += 1
                 _ops_dataset_last_commit = {"path": saved["path"], "commit": saved.get("commit"),
                                             "at": dt.datetime.now(dt.timezone.utc).isoformat()}
@@ -360,6 +370,8 @@ def ops_status():
                 "dataset_commits": _ops_dataset_commits,
                 "dataset_commit_errors": _ops_dataset_commit_errors,
                 "dataset_last_commit": _ops_dataset_last_commit,
+                "dataset_unchanged_not_committed": _ops_dataset_unchanged,
+                "dataset_heartbeat_seconds": HEARTBEAT_SECONDS,
                 "events": list(_ops_events)}
 
 
