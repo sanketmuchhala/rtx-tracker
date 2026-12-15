@@ -26,8 +26,9 @@ class RealBestBuyAnswers(unittest.TestCase):
     def test_founders_edition_answer_is_read_conclusively(self):
         record = fixture("fe_5090.json")
         self.assertEqual(record["status"], 200, record["body"][:200])
+        # Captured while the card is sold out; recapture if it was taken during a drop.
         status, _ = stock.best_buy_api_status(record["body"])
-        self.assertIn(status, ("sold_out", "in_stock"), record["body"][:200])
+        self.assertEqual(status, "sold_out", record["body"][:200])
 
     def test_real_in_stock_item_reads_in_stock(self):
         record = fixture("in_stock.json")

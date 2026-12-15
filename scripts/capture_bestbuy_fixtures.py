@@ -52,7 +52,7 @@ def main():
     save("fe_5090.json", url, key, *get(url))
     time.sleep(1)
 
-    query = urllib.parse.quote("onlineAvailability=true&orderable=Available&salePrice<30", safe="=&<")
+    query = urllib.parse.quote("onlineAvailability=true&orderable=Available&salePrice<50", safe="=&<")
     url = f"{base}/products({query})?show=sku&pageSize=1&format=json&apiKey={key}"
     status, _, body = get(url)
     try:
