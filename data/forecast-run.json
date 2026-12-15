@@ -1,21 +1,21 @@
 {
   "model": "google/timesfm-2.5-200m-pytorch",
-  "generated_at": "2026-12-14T01:11:38.805465+00:00",
-  "trained_through": "2026-12-12",
+  "generated_at": "2026-12-15T06:52:42.821098+00:00",
+  "trained_through": "2026-12-13",
   "target": "A recorded US public online Founders Edition MSRP sighting during the day",
-  "series_days": 682,
+  "series_days": 683,
   "event_days": 60,
   "evaluation": {
-    "from": "2025-06-21",
-    "through": "2026-12-12",
+    "from": "2025-06-22",
+    "through": "2026-12-13",
     "folds": 18,
     "horizon_days": 30,
     "days": 540,
     "event_days": 54,
     "mean_squared_error": {
-      "weekday": 0.088762,
+      "weekday": 0.088993,
       "always_zero": 0.1,
-      "timesfm": 0.093946
+      "timesfm": 0.102296
     }
   }
 }
