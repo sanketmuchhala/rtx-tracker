@@ -25,6 +25,7 @@ jobs:
       - name: Check stock
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          BESTBUY_API_KEY: ${{ secrets.BESTBUY_API_KEY }}
         run: python3 scripts/check_stock.py
       - name: Detect a new restock
         id: detect

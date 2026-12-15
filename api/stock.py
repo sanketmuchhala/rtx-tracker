@@ -1,5 +1,6 @@
 """Read-only checks of the US Founders Edition offers."""
 import json
+import os
 import re
 import urllib.request
 from urllib.error import HTTPError
@@ -18,6 +19,10 @@ INVENTORY_URL = "https://api.store.nvidia.com/partner/v1/feinventory?status=1&sk
 NEWEGG_URL = ("https://www.newegg.com/nvidia-founder-edition-900-1g144-2530-000-"
               "geforce-rtx-5090-32gb-graphics-card-double-fans/p/1FT-0004-008V4")
 WALMART_URL = "https://www.walmart.com/ip/15176552726"
+# Best Buy's official Products API (free key from developer.bestbuy.com). Its product
+# pages block automated requests, so this is the only reliable Best Buy source.
+BEST_BUY_API_URL = ("https://api.bestbuy.com/v1/products/6614151.json"
+                    "?show=sku,salePrice,onlineAvailability,orderable&apiKey={key}")
 FE_MODEL = "900-1G144-2530-000"
 URLS = {"nvidia": NVIDIA_URL, "best_buy": BEST_BUY_URL, "newegg": NEWEGG_URL, "walmart": WALMART_URL}
 NAMES = {"nvidia": "NVIDIA Marketplace", "best_buy": "Best Buy", "newegg": "Newegg", "walmart": "Walmart"}
@@ -71,6 +76,20 @@ def nvidia_status(body):
             and str(row.get("currency", "USD")).upper() == "USD"
             and link.scheme == "https" and direct_offer):
         return "in_stock"
+    return "unknown"
+
+
+def best_buy_api_status(body):
+    """Read Best Buy's API answer for the FE SKU: online, orderable and at MSRP."""
+    data = json.loads(body)
+    if not isinstance(data, dict) or str(data.get("sku")) != SKUS["best_buy"]:
+        return "unknown"
+    online = data.get("onlineAvailability")
+    orderable = str(data.get("orderable", "")).lower()
+    if online is True and orderable == "available" and at_msrp("best_buy", data.get("salePrice")):
+        return "in_stock"
+    if online is False or orderable in ("soldout", "notavailable"):
+        return "sold_out"
     return "unknown"
 
 
@@ -236,7 +255,11 @@ def read_offer(key):
     if key == "nvidia":
         status = nvidia_status(fetch(INVENTORY_URL))
     elif key == "best_buy":
-        status = best_buy_status(fetch(BEST_BUY_URL))
+        api_key = os.environ.get("BESTBUY_API_KEY", "").strip()
+        if api_key:
+            status = best_buy_api_status(fetch(BEST_BUY_API_URL.format(key=api_key)))
+        else:
+            status = best_buy_status(fetch(BEST_BUY_URL))
     else:
         return direct_store_offer(key, fetch(URLS[key]))
     return status, MSRP[key][0] if status == "in_stock" else None
