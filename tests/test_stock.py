@@ -111,3 +111,32 @@ class StockTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BestBuyApiTests(unittest.TestCase):
+    def answer(self, **changes):
+        row = dict(sku=6614151, salePrice=1999.99, onlineAvailability=True, orderable="Available")
+        row.update(changes)
+        return json.dumps(row)
+
+    def test_in_stock_only_when_online_orderable_and_at_msrp(self):
+        self.assertEqual(stock.best_buy_api_status(self.answer()), "in_stock")
+        for changes in [dict(salePrice=2199.99), dict(sku=6614152), dict(orderable="ComingSoon"),
+                        dict(onlineAvailability=None)]:
+            with self.subTest(changes=changes):
+                self.assertEqual(stock.best_buy_api_status(self.answer(**changes)), "unknown")
+
+    def test_sold_out(self):
+        self.assertEqual(stock.best_buy_api_status(self.answer(onlineAvailability=False)), "sold_out")
+        self.assertEqual(stock.best_buy_api_status(self.answer(orderable="SoldOut")), "sold_out")
+
+    def test_key_switches_to_the_api(self):
+        seen = []
+
+        def fake_fetch(url):
+            seen.append(url)
+            return self.answer(onlineAvailability=False)
+
+        with patch.dict("os.environ", {"BESTBUY_API_KEY": "k"}), patch.object(stock, "fetch", fake_fetch):
+            self.assertEqual(stock.check_retailer("best_buy")["status"], "sold_out")
+        self.assertTrue(seen[0].startswith("https://api.bestbuy.com/v1/products/6614151.json"))
