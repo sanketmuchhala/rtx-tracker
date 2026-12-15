@@ -93,7 +93,7 @@ def main():
         lines = [f"### Retailer check: {action}", "",
                  f"- Observed at: `{check['checked_at']}`",
                  f"- Check performed by: `{check.get('check_source', source)}`", "",
-                 f"- Dataset commit: `{history['commit'] if history else 'not recorded'}`",
+                 f"- Dataset commit: `{(history.get('commit') or ('unchanged; next heartbeat' if history.get('unchanged') else 'none')) if history else 'not recorded'}`",
                  f"- Dataset path: `data/check-history/{record['event_at'][:10]}.csv`" if history else "",
                  "",
                  "| Retailer | Result | Price |", "|---|---|---:|"]

@@ -1,3 +1,4 @@
+import io
 import json
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -126,9 +127,17 @@ class BestBuyApiTests(unittest.TestCase):
         self.assertEqual(stock.best_buy_api_status(self.answer(orderable="PreOrder")), ("in_stock", 1999.99))
 
     def test_unclear_answers_stay_unknown(self):
-        for changes in [dict(sku=6614152), dict(orderable="ComingSoon"), dict(onlineAvailability=None)]:
+        for changes in [dict(sku=6614152), dict(orderable="ComingSoon"), dict(onlineAvailability=None),
+                        dict(onlineAvailability=1), dict(onlineAvailability="yes"),
+                        dict(orderable=None), dict(orderable=True)]:
             with self.subTest(changes=changes):
                 self.assertEqual(stock.best_buy_api_status(self.answer(**changes)), ("unknown", None))
+
+    def test_true_false_strings_are_normalized(self):
+        self.assertEqual(stock.best_buy_api_status(self.answer(onlineAvailability="true")), ("in_stock", 1999.99))
+        self.assertEqual(stock.best_buy_api_status(self.answer(onlineAvailability="FALSE")), ("sold_out", None))
+        self.assertEqual(stock.best_buy_api_status(self.answer(onlineAvailability="false", orderable="Available")),
+                         ("sold_out", None))
 
     def test_sold_out(self):
         self.assertEqual(stock.best_buy_api_status(self.answer(onlineAvailability=False)), ("sold_out", None))
@@ -146,12 +155,20 @@ class BestBuyApiTests(unittest.TestCase):
         self.assertEqual((result["status"], result["price_usd"], result["at_msrp"]), ("in_stock", 2099.99, False))
         self.assertTrue(seen[0].startswith("https://api.bestbuy.com/v1/products/6614151.json"))
 
-    def test_rejected_key_is_not_reported_as_blocked(self):
-        error = HTTPError(stock.BEST_BUY_API_URL, 403, "Forbidden", {}, None)
+    def refused(self, code, body):
+        error = HTTPError(stock.BEST_BUY_API_URL, code, "x", {}, io.BytesIO(body.encode()))
         with patch.dict("os.environ", {"BESTBUY_API_KEY": "k"}), patch.object(stock, "fetch", side_effect=error):
-            result = stock.check_retailer("best_buy")
-        self.assertEqual(result["status"], "unknown")
-        self.assertIn("key or daily quota", result["detail"])
+            return stock.check_retailer("best_buy")
+
+    def test_403_is_classified_by_its_body(self):
+        bad_key = self.refused(403, json.dumps({"error": {"code": 403, "message": "The provided API Key is invalid."}}))
+        self.assertEqual(bad_key["status"], "unknown")
+        self.assertIn("rejected the key", bad_key["detail"])
+        quota = self.refused(403, json.dumps({"errorMessage": "Key has exceeded its daily quota"}))
+        self.assertEqual(quota["status"], "rate_limited")
+        self.assertIn("slow down", quota["detail"])
+        edge = self.refused(403, "<html><body>Access Denied</body></html>")
+        self.assertEqual(edge["status"], "blocked")
 
 
 class StatusStateTests(unittest.TestCase):
@@ -160,7 +177,7 @@ class StatusStateTests(unittest.TestCase):
             return stock.check_retailer(key)
 
     def test_refusals_are_blocked(self):
-        for code in (403, 429, 503):
+        for code in (403, 503):
             with self.subTest(code=code):
                 error = HTTPError(stock.NEWEGG_URL, code, "x", {}, None)
                 self.assertEqual(self.check("newegg", side_effect=error)["status"], "blocked")
@@ -183,6 +200,19 @@ class StatusStateTests(unittest.TestCase):
         with patch("urllib.request.urlopen", return_value=Response()):
             with self.assertRaises(stock.Blocked):
                 stock.fetch(stock.NEWEGG_URL)
+
+    def test_rate_limit_is_not_a_store_refusal(self):
+        error = HTTPError(stock.NEWEGG_URL, 429, "x", {}, None)
+        result = self.check("newegg", side_effect=error)
+        self.assertEqual(result["status"], "rate_limited")
+        self.assertIn("slow down", result["detail"])
+
+    def test_nvidia_delisted_needs_the_expected_envelope(self):
+        for body in ("[]", "{}", json.dumps({"success": True}), json.dumps({"success": True, "listMap": None})):
+            with self.subTest(body=body):
+                self.assertEqual(self.check("nvidia", return_value=body)["status"], "blocked")
+        failed = json.dumps({"success": False, "listMap": []})
+        self.assertEqual(self.check("nvidia", return_value=failed)["status"], "unknown")
 
     def test_missing_items_are_delisted_not_sold_out(self):
         for code in (404, 410):
