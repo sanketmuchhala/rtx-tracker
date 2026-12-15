@@ -89,3 +89,20 @@ class FastPollTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ShutdownFlushTests(unittest.TestCase):
+    def test_pending_checks_are_written_on_shutdown(self):
+        calls = []
+        rec = {"event_id": "e", "observation_checked_at": "2026-12-15T10:00:00+00:00"}
+        app._dataset_pending, app._dataset_pending_record = 4, rec
+        with patch.object(app, "append_record", lambda r, t, skipped=0, skipped_last_seen=None, force=False:
+                          calls.append((r, skipped, force)) or {"commit": "c"}):
+            app.flush_pending_dataset()
+        self.assertEqual(calls, [(rec, 3, True)])
+        self.assertEqual((app._dataset_pending, app._dataset_pending_record), (0, None))
+
+    def test_nothing_pending_writes_nothing(self):
+        app._dataset_pending, app._dataset_pending_record = 0, None
+        with patch.object(app, "append_record", side_effect=AssertionError("should not write")):
+            self.assertIsNone(app.flush_pending_dataset())

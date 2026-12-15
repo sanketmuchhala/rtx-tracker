@@ -30,6 +30,9 @@ FIELDS = [
     "repeat_count", "last_seen_at", "last_event_id",
 ]
 HEARTBEAT_SECONDS = 1800
+# Checks run at most 345 s apart, so the last check of every UTC day falls inside this
+# window and commits, carrying any pending count into that day's file before it closes.
+MIDNIGHT_FLUSH_SECONDS = 360
 STATE_FIELDS = [f"{r}_{f}" for r in ("nvidia", "best_buy", "newegg", "walmart") for f in ("status", "price_usd")]
 
 
@@ -55,7 +58,12 @@ def needs_commit(previous, record):
     if not rows or not all(str(rows[-1].get(f) or "") == str(record.get(f) or "") for f in STATE_FIELDS):
         return True
     committed, now = _seen_at(rows[-1]), _seen_at({"last_seen_at": record["observation_checked_at"]})
-    return committed is None or now is None or now - committed >= timedelta(seconds=HEARTBEAT_SECONDS)
+    if committed is None or now is None:
+        return True
+    next_midnight = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    if next_midnight - now <= timedelta(seconds=MIDNIGHT_FLUSH_SECONDS):
+        return True
+    return now - committed >= timedelta(seconds=HEARTBEAT_SECONDS)
 
 
 def merge_into(previous, record, skipped=0, skipped_last_seen=None):
@@ -122,7 +130,7 @@ def _request(method, url, token, body=None):
         return json.loads(response.read().decode("utf-8"))
 
 
-def append_record(record, token, skipped=0, skipped_last_seen=None):
+def append_record(record, token, skipped=0, skipped_last_seen=None, force=False):
     """Commit exactly one daily dataset file; retry optimistic update conflicts."""
     if not token:
         raise RuntimeError("TRACKER_GITHUB_TOKEN is not configured")
@@ -143,7 +151,7 @@ def append_record(record, token, skipped=0, skipped_last_seen=None):
         content = merge_into(previous, record, skipped, skipped_last_seen)
         if content is None:
             return {"path": path, "commit": None, "duplicate": True}
-        if not needs_commit(previous, record):
+        if not force and not needs_commit(previous, record):
             return {"path": path, "commit": None, "duplicate": False, "unchanged": True}
         payload = {
             "message": f"data: record retailer check {record['event_at']}",

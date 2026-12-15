@@ -178,6 +178,7 @@ _ops_dataset_last_commit = None
 _ops_dataset_unchanged = 0
 _dataset_pending = 0  # identical checks not yet committed; folded into the next write
 _dataset_pending_last_seen = None
+_dataset_pending_record = None  # the newest uncommitted check, written on shutdown
 
 
 def _write_snapshot(result, source):
@@ -239,7 +240,7 @@ def coordinated_check(source="website", force=False):
 
 def _commit_dataset_row(record):
     global _ops_dataset_commits, _ops_dataset_commit_errors, _ops_dataset_last_commit, _ops_dataset_unchanged
-    global _dataset_pending, _dataset_pending_last_seen
+    global _dataset_pending, _dataset_pending_last_seen, _dataset_pending_record
     try:
         saved = append_record(record, os.environ.get("TRACKER_GITHUB_TOKEN"),
                               skipped=_dataset_pending, skipped_last_seen=_dataset_pending_last_seen)
@@ -248,8 +249,9 @@ def _commit_dataset_row(record):
                 _ops_dataset_unchanged += 1
                 _dataset_pending += 1
                 _dataset_pending_last_seen = record["observation_checked_at"]
+                _dataset_pending_record = record
             elif not saved.get("duplicate"):
-                _dataset_pending, _dataset_pending_last_seen = 0, None
+                _dataset_pending, _dataset_pending_last_seen, _dataset_pending_record = 0, None, None
                 _ops_dataset_commits += 1
                 _ops_dataset_last_commit = {"path": saved["path"], "commit": saved.get("commit"),
                                             "at": dt.datetime.now(dt.timezone.utc).isoformat()}
@@ -340,6 +342,26 @@ def _railway_scheduler():
                                         "detail": str(exc)[:240]})
         next_run += _next_delay()
         time.sleep(max(1, next_run - time.monotonic()))
+
+
+def flush_pending_dataset():
+    """Write checks still held in memory. Railway sends SIGTERM on every deploy and restart."""
+    global _dataset_pending, _dataset_pending_last_seen, _dataset_pending_record
+    record, pending = _dataset_pending_record, _dataset_pending
+    if not record or not pending:
+        return None
+    # The record itself is one of the pending checks; the rest are folded in as skipped.
+    saved = append_record(record, os.environ.get("TRACKER_GITHUB_TOKEN"), skipped=pending - 1, force=True)
+    _dataset_pending, _dataset_pending_last_seen, _dataset_pending_record = 0, None, None
+    return saved
+
+
+@app.on_event("shutdown")
+def flush_on_shutdown():
+    try:
+        flush_pending_dataset()
+    except Exception as exc:  # best effort inside Railway's shutdown grace period
+        print(f"[dataset] shutdown flush failed: {exc}")
 
 
 @app.on_event("startup")

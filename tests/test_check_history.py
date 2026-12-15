@@ -82,6 +82,13 @@ class HeartbeatTests(unittest.TestCase):
         self.assertEqual((new["best_buy_status"], new["repeat_count"]), ("in_stock", "1"))
 
 
+    def test_last_check_before_midnight_always_commits(self):
+        text = merge_into("", record("2026-12-15T23:40:00+00:00"))
+        self.assertFalse(needs_commit(text, record("2026-12-15T23:50:00+00:00")))
+        self.assertTrue(needs_commit(text, record("2026-12-15T23:54:01+00:00")))
+        self.assertTrue(needs_commit(text, record("2026-12-15T23:59:59+00:00")))
+
+
 class ReaderTests(unittest.TestCase):
     def test_old_rows_count_as_one_check(self):
         old = io.StringIO(newline="")
