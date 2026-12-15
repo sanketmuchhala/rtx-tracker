@@ -60,7 +60,7 @@ class FastPollTests(unittest.TestCase):
         import json
         from api import stock
         body = json.dumps(dict(sku=6614151, salePrice=1999.99, onlineAvailability="false", orderable="Available"))
-        self.assertEqual(stock.best_buy_api_status(body), ("unknown", None))
+        self.assertEqual(stock.best_buy_api_status(body), ("sold_out", None))
 
     def test_rate_limit_pauses_the_poll(self):
         app._fast_poll.update(paused_until=0.0)

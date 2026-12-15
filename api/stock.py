@@ -1,5 +1,6 @@
 """Read-only checks of the US Founders Edition offers."""
 import json
+import logging
 import os
 import re
 import urllib.request
@@ -101,19 +102,41 @@ def nvidia_status(body):
     return "unknown"
 
 
-def best_buy_api_status(body):
-    """Read Best Buy's API answer for the FE SKU. Returns (status, price).
+log = logging.getLogger("rtx.stock")
+_seen_field_types = set()
+
+
+def _note_type(field, value):
+    """Log each field's observed type once per process, so the real shape is on record."""
+    marker = (field, type(value).__name__)
+    if marker not in _seen_field_types:
+        _seen_field_types.add(marker)
+        log.warning("Best Buy API field %s arrived as %s: %r", field, marker[1], value)
+
+
+def _as_bool(value):
+    """A real bool, or exactly "true"/"false" in any case. Anything else is None."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.strip().lower() in ("true", "false"):
+        return value.strip().lower() == "true"
+    return None
+
+
+def best_buy_api_status(body, sku=SKUS["best_buy"]):
+    """Read Best Buy's API answer for one SKU. Returns (status, price).
 
     In stock means orderable online now (Available or PreOrder). The price is
     recorded as Best Buy reports it, never used to decide availability.
     """
     data = json.loads(body)
-    if not isinstance(data, dict) or str(data.get("sku")) != SKUS["best_buy"]:
+    if not isinstance(data, dict) or str(data.get("sku")) != sku:
         return "unknown", None
-    # Strict types: a string such as "false" must never read as available.
-    online = data.get("onlineAvailability")
+    _note_type("onlineAvailability", data.get("onlineAvailability"))
+    _note_type("orderable", data.get("orderable"))
+    online = _as_bool(data.get("onlineAvailability"))
     orderable = data.get("orderable")
-    orderable = orderable.lower() if isinstance(orderable, str) else None
+    orderable = orderable.strip().lower() if isinstance(orderable, str) else None
     try:
         price = float(data["salePrice"]) if data.get("salePrice") is not None else None
     except (TypeError, ValueError):
@@ -283,6 +306,39 @@ def direct_store_offer(key, body):
     return observations.pop() if len(observations) == 1 else ("unknown", None)
 
 
+QUOTA_WORDS = ("quota", "limit", "too many", "per second", "exceeded")
+
+
+def best_buy_api_refusal(exc):
+    """Tell a key problem, an exhausted quota and an edge block apart by the body.
+
+    Best Buy's own JSON error (error.message, or errorMessage) is a key or quota
+    problem; HTML or any other body came from something in front of the API.
+    """
+    try:
+        raw = exc.read().decode("utf-8", "replace")[:4000]
+    except Exception:
+        raw = ""
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        data = None
+    message = None
+    if isinstance(data, dict):
+        error = data.get("error")
+        if isinstance(error, dict) and isinstance(error.get("message"), str):
+            message = error["message"]
+        elif isinstance(data.get("errorMessage"), str):
+            message = data["errorMessage"]
+    if message is None:
+        return {"status": "blocked",
+                "detail": f"HTTP {exc.code} without Best Buy's JSON error: blocked in front of the API"}
+    if any(word in message.lower() for word in QUOTA_WORDS):
+        return {"status": "rate_limited",
+                "detail": f"Best Buy API quota or rate limit; slow down (HTTP {exc.code}: {message[:160]})"}
+    return {"status": "unknown", "detail": f"Best Buy API rejected the key (HTTP {exc.code}: {message[:160]})"}
+
+
 def best_buy_api_key():
     return os.environ.get("BESTBUY_API_KEY", "").strip()
 
@@ -323,7 +379,7 @@ def check_retailer(key):
         if exc.code in (404, 410):
             result.update(status="delisted", detail=f"Retailer says the item does not exist (HTTP {exc.code})")
         elif key == "best_buy" and best_buy_api_key() and exc.code in (401, 403):
-            result["detail"] = f"Best Buy API refused the request (HTTP {exc.code}): check the key or daily quota"
+            result.update(best_buy_api_refusal(exc))
         elif exc.code == 429:
             result.update(status="rate_limited",
                           detail="HTTP 429: we are checking too often; slow down (not a store refusal)")
