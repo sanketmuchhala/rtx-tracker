@@ -1,0 +1,2 @@
+event_id,event_at,observation_checked_at,requested_by,check_source,action,nvidia_status,nvidia_price_usd,best_buy_status,best_buy_price_usd,newegg_status,newegg_price_usd,walmart_status,walmart_price_usd
+2026-12-16T00:00:43.432796+00:00|railway-scheduler|retailer_check,2026-12-16T00:00:51.752415+00:00,2026-12-16T00:00:43.432796+00:00,railway-scheduler,railway-scheduler,retailer_check,unknown,,unknown,,unknown,,unknown,
