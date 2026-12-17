@@ -223,3 +223,4 @@ event_id,event_at,observation_checked_at,requested_by,check_source,action,nvidia
 2026-12-17T18:25:41.851297+00:00|website|retailer_check,2026-12-17T18:25:50.019033+00:00,2026-12-17T18:25:41.851297+00:00,website,website,retailer_check,unknown,,unknown,,unknown,,unknown,
 2026-12-17T18:30:41.842293+00:00|website|retailer_check,2026-12-17T18:30:49.933124+00:00,2026-12-17T18:30:41.842293+00:00,website,website,retailer_check,unknown,,unknown,,unknown,,unknown,
 2026-12-17T18:35:41.997816+00:00|website|retailer_check,2026-12-17T18:35:50.296027+00:00,2026-12-17T18:35:41.997816+00:00,website,website,retailer_check,unknown,,unknown,,unknown,,unknown,
+2026-12-17T18:40:41.924028+00:00|website|retailer_check,2026-12-17T18:40:50.188270+00:00,2026-12-17T18:40:41.924028+00:00,website,website,retailer_check,unknown,,unknown,,unknown,,unknown,
