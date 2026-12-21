@@ -207,3 +207,4 @@ event_id,event_at,observation_checked_at,requested_by,check_source,action,nvidia
 2026-12-21T17:05:43.438319+00:00|railway-scheduler|retailer_check,2026-12-21T17:05:51.742406+00:00,2026-12-21T17:05:43.438319+00:00,railway-scheduler,railway-scheduler,retailer_check,unknown,,unknown,,unknown,,unknown,
 2026-12-21T17:10:43.435964+00:00|railway-scheduler|retailer_check,2026-12-21T17:10:51.757593+00:00,2026-12-21T17:10:43.435964+00:00,railway-scheduler,railway-scheduler,retailer_check,unknown,,unknown,,unknown,,unknown,
 2026-12-21T17:15:43.441709+00:00|railway-scheduler|retailer_check,2026-12-21T17:15:51.618986+00:00,2026-12-21T17:15:43.441709+00:00,railway-scheduler,railway-scheduler,retailer_check,unknown,,unknown,,unknown,,unknown,
+2026-12-21T17:20:43.437378+00:00|railway-scheduler|retailer_check,2026-12-21T17:20:51.743349+00:00,2026-12-21T17:20:43.437378+00:00,railway-scheduler,railway-scheduler,retailer_check,unknown,,unknown,,unknown,,unknown,
