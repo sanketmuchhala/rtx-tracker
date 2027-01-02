@@ -1,2 +1,3 @@
 event_id,event_at,observation_checked_at,requested_by,check_source,action,nvidia_status,nvidia_price_usd,best_buy_status,best_buy_price_usd,newegg_status,newegg_price_usd,walmart_status,walmart_price_usd
 2027-01-02T00:00:43.428006+00:00|railway-scheduler|retailer_check,2027-01-02T00:00:51.520216+00:00,2027-01-02T00:00:43.428006+00:00,railway-scheduler,railway-scheduler,retailer_check,unknown,,unknown,,unknown,,unknown,
+2027-01-02T00:05:43.428740+00:00|railway-scheduler|retailer_check,2027-01-02T00:05:51.675241+00:00,2027-01-02T00:05:43.428740+00:00,railway-scheduler,railway-scheduler,retailer_check,unknown,,unknown,,unknown,,unknown,
